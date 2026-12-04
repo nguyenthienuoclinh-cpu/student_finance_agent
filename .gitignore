@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv/
+venv/
+vectorstore/policy_faiss/
+vectorstore/api_cache/
+vectorstore/api_calls.json
+vectorstore/chat_session.json
+.pytest_cache/
