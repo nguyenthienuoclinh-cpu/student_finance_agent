@@ -1,6 +1,6 @@
 from tools.search_support import SAFETY_NOTICE
 
-VERSION = "v1"
+VERSION = "v2"
 RISKY = ("위험", "매우 위험")
 DISCLAIMER = (
     "※ 참고용 안내이며 지원 자격·수급 여부·채용 확정을 보장하지 않습니다. "
@@ -24,8 +24,9 @@ def support_section(sup):
     if rag:
         lines.append("■ 지원정책 문서 (RAG)")
         for r in rag[:3]:
-            sample = sample or bool(r.get("시연용·샘플"))
-            tag = " [샘플 초안]" if r.get("시연용·샘플") else ""
+            is_sample = bool(r.get("시연용·샘플")) or r.get("문서상태") == "샘플초안"
+            sample = sample or is_sample
+            tag = " [샘플 초안]" if is_sample else ""
             url = f" · {r['공식URL']}" if r.get("공식URL") else ""
             lines.append(f"- {r.get('정책명')} ({r.get('출처기관') or '출처 미표기'}){tag}: {_short(r.get('내용'), 90)}{url}")
     if gg:
@@ -72,8 +73,11 @@ def jobs_section(jobs, match):
         lines.append("※ 근무 요일·시간대와 수업 시간표 충돌 여부는 공고에 없어 직접 확인이 필요합니다. " + d.get("caveat", ""))
         return ["\n".join(lines)]
     if jobs and jobs.get("status") == "ok":
-        items = (jobs.get("data") or {}).get("results") or []
+        data = jobs.get("data") or {}
+        items = data.get("results") or []
         lines = ["■ 채용공고 (잡아바 채용정보 API 실제 공고)"]
+        if data.get("region_note"):
+            lines.append("※ " + data["region_note"])
         for x in items[:3]:
             lines.append(
                 f"- {x.get('업체명')} | {_short(x.get('공고명'), 30)} | {x.get('근무지역')} | {x.get('급여조건')} | "
@@ -91,8 +95,13 @@ def jobs_section(jobs, match):
 def compose_answer(state):
     res = state.get("results") or {}
     fin = state.get("finance") or {}
+    fp = state.get("finance_profile") or {}
+    show_fin = state.get("show_finance")
+    if show_fin is None:
+        show_fin = bool(fin)
+
     parts = []
-    if fin:
+    if show_fin and fin:
         parts.append("■ 금융 분석\n" + fin.get("explanation", ""))
     if res.get("agent_text"):
         parts.append("■ 답변\n" + res["agent_text"])
@@ -100,9 +109,11 @@ def compose_answer(state):
         parts.append("※ " + res["agent_error"])
     parts += support_section(res.get("support"))
     parts += jobs_section(res.get("jobs"), res.get("match"))
-    if not any(res.get(k) for k in ("agent_text", "support", "jobs", "match")) and not fin:
+    if not any(res.get(k) for k in ("agent_text", "support", "jobs", "match")) and not (show_fin and fin):
         parts.append("조건에 맞는 결과를 찾지 못했습니다. 지역·근무 요일·희망 직종을 알려 주시면 다시 찾아볼게요.")
-    if state.get("risk_level") in RISKY:
+
+    effective_risk = state.get("risk_level") or fp.get("risk_level") or ""
+    if effective_risk in RISKY:
         notice = ((res.get("support") or {}).get("data") or {}).get("safety_notice") or SAFETY_NOTICE
         parts.append("⚠ " + notice)
     parts.append(DISCLAIMER)

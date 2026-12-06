@@ -14,11 +14,17 @@ VECTORSTORE_DIR = os.path.join(BASE_DIR, "vectorstore")
 # --- LLM (Local Ollama) ---
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 MODEL_CHOICES = {
+    "qwen2.5:3b": "qwen2.5:3b",
+    "qwen3b": "qwen2.5:3b",
     "qwen": "qwen2.5:7b",
     "exaone": "exaone3.5:7.8b",
 }
-ACTIVE_MODEL = os.environ.get("ACTIVE_MODEL", "qwen")        # "qwen" or "exaone"
-LLM_MODEL = MODEL_CHOICES.get(ACTIVE_MODEL, MODEL_CHOICES["qwen"])
+ACTIVE_MODEL = os.environ.get("ACTIVE_MODEL", "qwen2.5:3b")
+LLM_MODEL = MODEL_CHOICES.get(ACTIVE_MODEL, ACTIVE_MODEL)
+LLM_NUM_CTX = int(os.environ.get("LLM_NUM_CTX", "2048"))
+LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.0"))
+_raw_num_gpu = os.environ.get("LLM_NUM_GPU", "").strip()
+LLM_NUM_GPU = int(_raw_num_gpu) if _raw_num_gpu else None
 
 # --- Embeddings (Local HuggingFace) ---
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "intfloat/multilingual-e5-small")

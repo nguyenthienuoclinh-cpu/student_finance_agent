@@ -59,7 +59,11 @@ def main():
             if s["intent"] in ("finance", "finance_job") and not s.get("ask"):
                 s.update(nodes.finance_node(s))
             s.update(ra.run_agent(s))
-            used = [t.split(":")[1].split("→")[0].strip() for t in s["trace"] if t.startswith("agent tool:")]
+            used = [
+                t.split(":")[1].split("→")[0].strip().replace("search_", "")
+                for t in s["trace"]
+                if t.startswith("agent tool:")
+            ]
             print(f"\n▶ {text}\n  의도={s['intent']}  사용한 Tool={used}")
             print("  답변:", (s["results"].get("agent_text") or s["results"].get("agent_error") or "")[:400])
             check(f"필요한 Tool 호출: {must_have}", all(m in used for m in must_have), used)

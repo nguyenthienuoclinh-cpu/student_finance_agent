@@ -1,9 +1,16 @@
 import json
 import re
 from core.regions import cities_in
-from agent.state import INTENTS, REQUIRED, FIELD_LABELS, MONEY_FIELDS
+from agent.state import (
+    INTENTS,
+    REQUIRED,
+    FIELD_LABELS,
+    MONEY_FIELDS,
+    FINANCE_FIELDS,
+    SEARCH_FIELDS,
+)
 
-VERSION = "v2"
+VERSION = "v3"
 
 AMT = r"(\d[\d,]*(?:\.\d+)?\s*(?:억|만|천)\s*(?:\d[\d,]*\s*(?:만|천)?\s*)*원?|\d[\d,]*\s*원)"
 GAP = r"[^\d\n]{0,6}"
@@ -79,7 +86,6 @@ def extract_rules(text):
     if not any(k in out for k in ("monthly_income", "monthly_expense", "current_balance", "expected_fixed_cost")):
         raw_amts = []
         for m in re.finditer(AMT, t):
-            # '시급'이나 '시간', '일' 뒤에 붙은 숫자 오인 방지
             after = t[m.end():m.end() + 3]
             if re.match(r"\s*(?:일|시간)", after):
                 continue
@@ -133,18 +139,27 @@ def extract_rules(text):
     return out
 
 
+def is_finance_query(text: str, current_rules: dict | None = None) -> bool:
+    """이번 턴에 금융 수치를 새로 입력했거나 재무/잔액 상태를 직접 물었는지 판단한다."""
+    cur = current_rules or {}
+    if any(cur.get(k) is not None for k in ("monthly_income", "monthly_expense", "current_balance", "expected_fixed_cost")):
+        return True
+    return bool(re.search(r"재무|금융\s*상태|잔액|수지|적자|흑자|돈\s*계산|돈\s*얼마|생활비\s*점검", text or ""))
+
+
 def rule_intent(text, profile, current_rules=None):
     """확실할 때만 의도를 돌려주고, 애매하면 None(→ LLM에게 맡김)."""
     t = text or ""
     cur = current_rules or {}
     cur_fin = sum(cur.get(k) is not None for k in ("monthly_income", "monthly_expense", "current_balance"))
     fin_n = sum(profile.get(k) is not None for k in ("monthly_income", "monthly_expense", "current_balance"))
-    has_job = re.search(r"알바|아르바이트|채용|일자리|구인|공고|근무", t)
+    has_job = re.search(r"알바|아르바이트|채용|일자리|구인|공고|근무|파트타임", t)
     has_sch = re.search(r"장학", t)
     has_sup = re.search(r"지원\s*정책|지원금|지원\s*사업|복지|월세\s*지원|청년\s*월세|정책", t)
-    # 이번 턴에 금액을 새로 입력했거나, 돈 부족+일자리를 동시에 언급한 경우에만 finance/finance_job 실행
+    asked_fin = is_finance_query(t, cur)
+
     if cur_fin >= 2:
-        return "finance_job" if (has_job or profile.get("region") or profile.get("work_days")) else "finance"
+        return "finance_job" if (has_job or cur.get("region") or cur.get("work_days")) else "finance"
     if has_job and re.search(r"생활비|부족|돈이|잔액|월세|급전|빠듯|쪼들", t):
         return "finance_job"
     if has_sch:
@@ -153,8 +168,8 @@ def rule_intent(text, profile, current_rules=None):
         return "job"
     if has_sup:
         return "support"
-    if fin_n >= 2 and cur_fin >= 1:
-        return "finance_job" if has_job else "finance"
+    if asked_fin and fin_n >= 2:
+        return "finance"
     return None
 
 
@@ -171,7 +186,7 @@ _SYS = (
 
 
 def extract_with_llm(text):
-    """Qwen을 1회 호출해 의도와 값을 JSON으로 받는다. 실패하면 빈 dict."""
+    """로컬 LLM을 1회 호출해 의도와 값을 JSON으로 받는다. 실패하면 빈 dict."""
     try:
         from core.llm import get_llm
         out = get_llm(max_tokens=300).invoke([("system", _SYS), ("human", text)]).content
@@ -203,7 +218,11 @@ def extract_with_llm(text):
     return clean
 
 
-def missing_fields(intent, profile):
+def missing_fields(intent, profile, statewide: bool = False):
+    if intent == "job":
+        if statewide or profile.get("region") is not None:
+            return []
+        return [f for f in REQUIRED["job"] if profile.get(f) is None]
     return [f for f in REQUIRED.get(intent, []) if profile.get(f) is None]
 
 
@@ -218,23 +237,44 @@ def build_ask(intent, missing):
     if intent in ("finance", "finance_job"):
         msg += "\n금액은 '40만원'처럼 적거나, 순서대로 '30만원 55만원 5만원 15만원'처럼 띄어 써도 됩니다."
     elif intent == "job":
-        msg += "\n가능하면 근무 시간대와 희망 직종도 함께 알려 주세요(선택)."
+        msg += "\n가능하면 근무 시간대와 희망 직종도 함께 알려 주세요(경기도 전체 검색은 '경기도'라고 적어 주세요)."
     return msg
 
 
-def understand(text, prev_profile=None, prev_intent=None, use_llm=True):
-    """사용자 입력 한 번을 해석한다. 이전 턴의 profile·intent를 이어받아 되묻기 답변을 합친다."""
+def understand(text, prev_profile=None, prev_intent=None, use_llm=True, prev_finance_profile=None):
+    """사용자 입력 한 번을 해석한다.
+    - finance_profile(재무 정보)은 세션 전체에 유지한다.
+    - 검색 조건(region, job_keyword, work_days 등)은 되묻기(prev_intent 존재) 중이 아니면 매 새 턴 초기화한다.
+    """
     text = (text or "").strip()
     rules = extract_rules(text)
-    profile = dict(prev_profile or {})
 
-    if re.search(r"경기도|전체", text) and not cities_in(text):
-        profile.pop("region", None)
-        profile.pop("job_keyword", None)
+    # 1) 지속 재무 프로필 복원
+    finance_profile = {}
+    for src in (prev_profile or {}, prev_finance_profile or {}):
+        for k in FINANCE_FIELDS:
+            if src.get(k) is not None:
+                finance_profile[k] = src[k]
+    for k in ("risk_level", "deficit", "finance"):
+        if (prev_finance_profile or {}).get(k) is not None:
+            finance_profile[k] = prev_finance_profile[k]
+
+    # 2) 턴별 검색 조건: 되묻기 응답(prev_intent가 있을 때)만 이어받고, 새 질문이면 초기화
+    search_profile = {}
+    if prev_intent in INTENTS and prev_intent != "general" and prev_profile:
+        for k in SEARCH_FIELDS:
+            if prev_profile.get(k) is not None:
+                search_profile[k] = prev_profile[k]
+
+    statewide = bool(re.search(r"경기도|전체", text) and not cities_in(text))
+    if statewide:
+        search_profile.pop("region", None)
+        search_profile.pop("job_keyword", None)
     if "job_keyword" not in rules and re.search(r"알바|아르바이트|일자리|공고", text):
-        profile.pop("job_keyword", None)
+        search_profile.pop("job_keyword", None)
 
-    intent = rule_intent(text, {**profile, **rules}, current_rules=rules)
+    combined_for_intent = {**finance_profile, **search_profile, **rules}
+    intent = rule_intent(text, combined_for_intent, current_rules=rules)
     if intent is None and prev_intent in INTENTS and prev_intent != "general" and rules:
         intent = prev_intent                    # 되묻기에 대한 짧은 답변이면 이전 의도 유지
 
@@ -245,16 +285,33 @@ def understand(text, prev_profile=None, prev_intent=None, use_llm=True):
     if intent not in INTENTS:
         intent = "general"
 
-    for src in (llm, rules):                    # 규칙이 LLM보다 우선
+    # 규칙이 LLM보다 우선
+    for src in (llm, rules):
         for k, v in src.items():
-            if k != "intent" and v is not None:
-                profile[k] = v
+            if k == "intent" or v is None:
+                continue
+            if k in FINANCE_FIELDS:
+                finance_profile[k] = v
+            elif k in SEARCH_FIELDS:
+                search_profile[k] = v
 
-    missing = missing_fields(intent, profile)
+    profile = {**finance_profile, **search_profile}
+    missing = missing_fields(intent, profile, statewide=statewide)
     ask = build_ask(intent, missing) if (missing or intent == "general") else None
+
+    show_finance = (intent in ("finance", "finance_job")) or is_finance_query(text, rules)
+
     return {
         "intent": intent,
+        "turn_intent": intent,
+        "finance_profile": finance_profile,
         "profile": profile,
+        "search_region": search_profile.get("region"),
+        "search_job_type": search_profile.get("job_keyword"),
+        "search_work_days": search_profile.get("work_days"),
+        "search_work_time": search_profile.get("work_time"),
+        "statewide": statewide,
+        "show_finance": show_finance,
         "new_fields": rules,
         "missing": missing,
         "ask": ask,

@@ -2,16 +2,18 @@ import re
 from langchain_core.tools import tool
 from core import registry
 from core.regions import cities_in
+from providers.support.gg_job_policy import TARGET_KEYWORDS, is_excluded_domain
 from tools.common import cache_policy, ensure_providers, dump
 
-VERSION = "v2"
-SCORE_THRESHOLD = 0.31      # 거리점수 기준(작을수록 관련). 질의 6개 관찰로 정한 임시값
-STRONG_SCORE = 0.26         # 이하면 관련도 '높음'
+VERSION = "v3"
+SCORE_THRESHOLD = 0.31      # 거리점수 기준(작을수록 관련)
+STRONG_SCORE = 0.24         # 이하면 관련도 '높음'
 STOPWORDS = {
     "지원", "정책", "지원정책", "신청", "방법", "알려줘", "알려", "찾아줘", "찾아", "사업", "제도", "관련",
     "대한", "어떻게", "있어", "있을까", "받을", "있는", "해줘", "추천", "정보", "공고", "조건", "대상",
+    "경기도", "에서", "하는",
 }
-_JOSA = re.compile(r"(은|는|이|가|을|를|에|의|도|로|과|와)$")
+_JOSA = re.compile(r"(에서|으로|에게|부터|까지|은|는|이|가|을|를|에|의|도|로|과|와)$")
 SAFETY_NOTICE = (
     "불법 사금융 주의: 문자·SNS 대출 광고, 수수료·보증금 선입금 요구, 신분증 사진·통장 사본·원격제어 앱 설치 요구는 "
     "사기를 의심하세요. 급할수록 정부·공공기관의 지원 제도를 먼저 확인하고, 의심되면 금융감독원 등 공공기관에 상담하세요."
@@ -19,7 +21,7 @@ SAFETY_NOTICE = (
 
 
 def keywords(text):
-    """질의에서 핵심 단어를 뽑는다. (조사·일반어·지역명 제외)"""
+    """질의에서 핵심 단어를 뽑는다. (조사·일반어·지역명 제외 + 대학생·청년 복합어 보조 토큰)"""
     out = []
     for t in re.findall(r"[가-힣A-Za-z0-9]{2,}", text or ""):
         if len(t) >= 3:
@@ -27,13 +29,18 @@ def keywords(text):
         if len(t) < 2 or t in STOPWORDS or cities_in(t):
             continue
         out.append(t)
-    return out
+    for kw in TARGET_KEYWORDS:
+        if kw in (text or "") and kw not in out:
+            out.append(kw)
+    if "장학" in (text or "") and "학자금" not in out:
+        out.append("학자금")
+    return list(dict.fromkeys(out))
 
 
 @tool
 def search_support(query: str, region: str = "", risk_level: str = "", need_type: str = "") -> str:
     """대학생·청년을 위한 금융 지원 정책을 검색한다. 장학금, 생활비 지원, 청년 월세, 긴급복지, 금융사기 예방, 근로 규정은
-    문서(RAG)에서, 경기도 일자리 관련 지원정책 목록과 모집 기간은 경기도 API에서 찾아 출처별로 나눠 돌려준다.
+    문서(RAG)에서, 경기도 청년·학생·일자리 지원정책 목록과 모집 기간은 경기도 API에서 찾아 출처별로 나눠 돌려준다.
     query는 검색어, region은 경기도 시·군 이름(예: 수원, 용인), risk_level은 금융 위험 수준, need_type은 필요한 지원 유형이다."""
     try:
         ensure_providers()
@@ -67,13 +74,18 @@ def search_support(query: str, region: str = "", risk_level: str = "", need_type
                         "확인필요": r.missing,
                     })
                 elif r.source == "gg_api":
+                    if is_excluded_domain(r.title, q):
+                        dropped += 1
+                        continue
                     score = f.get("거리점수")
-                    if f.get("구분") == "지역":
-                        label = "지역 일치"
-                    elif score is not None and score <= SCORE_THRESHOLD:
-                        label = "높음" if score <= STRONG_SCORE else "보통"
-                    elif any(k in r.title for k in kws):
+                    has_kw = any(k in r.title for k in kws)
+                    has_target = any(kw in r.title for kw in TARGET_KEYWORDS)
+                    if f.get("구분") == "지역" and (has_kw or has_target):
+                        label = "지역·대상 일치"
+                    elif has_kw:
                         label = "키워드 일치"
+                    elif score is not None and score <= SCORE_THRESHOLD and has_target:
+                        label = "높음" if score <= STRONG_SCORE else "보통"
                     else:
                         dropped += 1
                         continue
@@ -97,7 +109,7 @@ def search_support(query: str, region: str = "", risk_level: str = "", need_type
             "provider_status": provider_status,
             "notes": notes,
             "gg_filter": (
-                f"거리점수 {SCORE_THRESHOLD} 이하 또는 제목에 질의 단어({', '.join(kws) or '없음'}) 포함, "
+                f"질의어({', '.join(kws) or '없음'})·청년/대학생 키워드 기반 필터링 및 비관련 분야(차량·어촌 등) 제외, "
                 f"관련도 낮은 {dropped}건 제외"
             ),
         }

@@ -3,10 +3,12 @@ import pkgutil
 from core.base import SearchProvider, ProviderResponse
 
 _PROVIDERS: dict[str, SearchProvider] = {}
+_PROVIDER_CLASSES: dict[str, type[SearchProvider]] = {}
 
 
 def register(cls):
     """이름이 같으면 덮어쓰므로 중복 등록되지 않는다."""
+    _PROVIDER_CLASSES[cls.name] = cls
     instance = cls()
     _PROVIDERS[instance.name] = instance
     return cls
@@ -17,13 +19,19 @@ def clear():
 
 
 def autodiscover():
-    """providers/ 아래 모든 .py를 import 해서 @register 된 Provider를 자동 등록한다."""
+    """providers/ 아래 모든 .py를 import 하고 @register 된 모든 Provider를 등록한다."""
     import providers
     for _, modname, _ in pkgutil.walk_packages(providers.__path__, "providers."):
         try:
             importlib.import_module(modname)
         except Exception as e:
             print(f"[registry] {modname} 로딩 실패(건너뜀): {e}")
+    for name, cls in _PROVIDER_CLASSES.items():
+        if name not in _PROVIDERS:
+            try:
+                _PROVIDERS[name] = cls()
+            except Exception as e:
+                print(f"[registry] {name} 인스턴스 생성 실패(건너뜀): {e}")
 
 
 def get_providers(kind: str) -> list[SearchProvider]:

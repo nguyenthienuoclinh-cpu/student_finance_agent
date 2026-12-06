@@ -1,6 +1,6 @@
 from typing import TypedDict
 
-VERSION = "v2"
+VERSION = "v3"
 INTENTS = ["finance", "finance_job", "support", "scholarship", "job", "general"]
 
 FIELD_LABELS = {
@@ -16,6 +16,21 @@ FIELD_LABELS = {
     "desired_hourly_wage": "희망 시급",
     "available_hours": "쓸 수 있는 총 근무 시간",
 }
+FINANCE_FIELDS = (
+    "monthly_income",
+    "monthly_expense",
+    "current_balance",
+    "expected_fixed_cost",
+    "days_left",
+)
+SEARCH_FIELDS = (
+    "region",
+    "work_days",
+    "work_time",
+    "job_keyword",
+    "desired_hourly_wage",
+    "available_hours",
+)
 MONEY_FIELDS = (
     "monthly_income",
     "monthly_expense",
@@ -37,13 +52,27 @@ REQUIRED = {
 
 class AgentState(TypedDict, total=False):
     user_input: str
-    profile: dict        # 사용자가 말한 정보(금액은 원 단위 정수). 없는 값은 None
+    # 지속 상태 (세션 전체에 유지되는 재무 정보)
+    finance_profile: dict    # monthly_income, monthly_expense, current_balance, expected_fixed_cost, days_left, risk_level, deficit
+    # 호환용 통합 프로필 (현재 턴 검색 조건 + 재무 정보)
+    profile: dict
+    # 턴별 조회 상태 (매 새 질문 시작 시 초기화)
+    turn_intent: str
     intent: str
-    topic: str           # 검색어로 쓸 원문
+    topic: str
+    search_region: str | None
+    search_job_type: str | None
+    search_work_days: str | None
+    search_work_time: str | None
+    statewide: bool
+    show_finance: bool       # 이번 턴에 금융 수치를 새로 입력했거나 재무 상태를 직접 물었을 때만 True
+    pending_ask: bool
     missing: list
-    ask: str             # 되묻기 문구(있으면 도구를 실행하지 않고 사용자에게 전달)
-    finance: dict        # calculate_finance 결과
+    ask: str                 # 되묻기 문구(있으면 도구를 실행하지 않고 사용자에게 전달)
+    finance: dict            # calculate_finance 결과
     risk_level: str
-    results: dict        # Tool별 결과(JSON 파싱본)
+    job_results: dict
+    support_results: dict
+    results: dict            # Tool별 결과(JSON 파싱본)
     answer: str
-    trace: list          # 실행한 노드·Tool 기록(시연·디버깅용)
+    trace: list              # 실행한 노드·Tool 기록(시연·디버깅용)

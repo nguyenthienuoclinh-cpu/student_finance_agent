@@ -80,6 +80,24 @@ def main():
     print("\n━━━ 의도·되묻기 (use_llm=False) ━━━")
     u = understand("시흥에서 평일 저녁 카페 알바 찾아줘", use_llm=False)
     check("job, 필수 정보 충족", u["intent"] == "job" and not u["missing"] and u["ask"] is None, u)
+    u_city_only = understand("시흥 카페 알바 찾아줘", use_llm=False)
+    check(
+        "시흥 카페 알바(지역+직종) → 바로 조회, 금융표시 N",
+        u_city_only["intent"] == "job" and not u_city_only["missing"] and not u_city_only["show_finance"],
+        u_city_only,
+    )
+    u_short = understand("단기 알바 찾아줘", use_llm=False)
+    check(
+        "단기 알바(지역 미입력) → Human-in-the-loop 되묻기",
+        u_short["intent"] == "job" and u_short["missing"] == ["region", "work_days"] and u_short["ask"],
+        u_short,
+    )
+    u_gg = understand("잡아바에 경기도 아르바이트는 없어?", use_llm=False)
+    check(
+        "경기도 전체 알바 요청 → 되묻기 없이 진행",
+        u_gg["intent"] == "job" and u_gg["statewide"] and not u_gg["missing"] and not u_gg["show_finance"],
+        u_gg,
+    )
     u2 = understand("알바 추천해줘", use_llm=False)
     check("job, 지역·요일 되묻기", u2["intent"] == "job" and u2["missing"] == ["region", "work_days"] and u2["ask"], u2)
     u3 = understand("시흥, 평일 저녁", prev_profile=u2["profile"], prev_intent="job", use_llm=False)
@@ -95,9 +113,9 @@ def main():
     u8 = understand("", use_llm=False)
     check("빈 입력 → general 되묻기", u8["intent"] == "general" and u8["ask"], u8)
     u9 = understand("수입 40만원 지출 70만원 잔액 15만원 고정지출 30만원 14일 남았어 알바 찾아줘", use_llm=False)
-    check("finance_job, 모두 충족", u9["intent"] == "finance_job" and not u9["missing"], u9)
+    check("finance_job, 모두 충족", u9["intent"] == "finance_job" and not u9["missing"] and u9["show_finance"], u9)
     u10 = understand("수입 40만원 지출 70만원 잔액 15만원 고정지출 30만원", use_llm=False)
-    check("finance 단독 재무점검", u10["intent"] == "finance" and not u10["missing"], u10)
+    check("finance 단독 재무점검", u10["intent"] == "finance" and not u10["missing"] and u10["show_finance"], u10)
     u11 = understand(
         "경기도 알바 찾아줘",
         prev_profile={
@@ -116,6 +134,18 @@ def main():
         u11["intent"] == "job" and "region" not in u11["profile"] and "job_keyword" not in u11["profile"],
         u11,
     )
+    u12 = understand(
+        "내 재무 상태 다시 알려줘",
+        prev_finance_profile={
+            "monthly_income": 400000,
+            "monthly_expense": 700000,
+            "current_balance": 150000,
+            "expected_fixed_cost": 300000,
+        },
+        prev_intent=None,
+        use_llm=False,
+    )
+    check("재무 상태 직접 질문 → finance, show_finance=True", u12["intent"] == "finance" and u12["show_finance"], u12)
 
     if RUN_LLM_CHECK:
         print("\n━━━ LLM 확인 (2회 호출) ━━━")

@@ -3,13 +3,14 @@ import json
 import math
 from langchain_core.tools import tool
 from core.regions import cities_in
+from providers.jobs.jobaba_jobs import MIN_HOURLY_WAGE, MAX_HOURLY_WAGE
 from tools.common import dump
 
-VERSION = "v1"
+VERSION = "v2"
 # 가중치(합계 100). 팀에서 확정할 값이며 여기만 바꾸면 전체에 반영된다.
 WEIGHTS = {"급여": 40, "근무시간": 25, "지역": 25, "접수기간": 10}
 ALWAYS_UNKNOWN = ["근무 요일", "근무 시간대", "근무 기간", "수업 시간표 충돌 여부", "통학 거리(시·군 단위 비교만 가능)"]
-CAVEAT = "필요 근무시간은 세전 시급 기준 단순 계산이며 주휴수당·세금·4대보험은 반영하지 않았습니다. 근무 조건은 공고 원문에서 확인하세요."
+CAVEAT = "필요 근무시간은 세전 최소 시급 기준 단순 계산이며 주휴수당·세금·4대보험은 반영하지 않았습니다. 근무 조건은 공고 원문에서 확인하세요."
 
 
 def _date(s):
@@ -30,21 +31,24 @@ def _load_jobs(jobs_json):
     return data
 
 
+def _valid_hourly(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and MIN_HOURLY_WAGE <= val <= MAX_HOURLY_WAGE
+
+
 def rank_jobs(jobs, deficit=0, region="", desired_hourly=0, available_hours=0, today=None):
     """일자리 적합도를 계산해 순위 목록을 반환한다. (Tool, LangGraph, UI 공통 사용)
-    값이 없는 항목은 임의로 추정하지 않고 평가에서 제외한다."""
+    값이 없거나 유효 범위(8,000~100,000원)를 벗어난 급여는 임의로 추정하지 않고 평가에서 제외한다."""
     today = today or datetime.date.today()
     want = cities_in(region) if region else []
-    wages = [j["시급최소"] for j in jobs if j.get("시급최소")]
+    wages = [j["시급최소"] for j in jobs if _valid_hourly(j.get("시급최소"))]
     max_wage = max(wages) if wages else None
     total_w = sum(WEIGHTS.values())
     ranked = []
     for j in jobs:
         ev, ex, why = {}, [], []
-        lo, hi = j.get("시급최소"), j.get("시급최대")
-        hi = max(hi or lo or 0, lo or 0)
+        lo = j.get("시급최소") if _valid_hourly(j.get("시급최소")) else None
 
-        # 1) 급여 (시급으로 확인되는 경우만)
+        # 1) 급여 (유효 범위 내 시급으로 확인되는 경우만)
         if lo:
             if desired_hourly > 0:
                 ev["급여"] = min(1.0, lo / desired_hourly)
@@ -53,22 +57,23 @@ def rank_jobs(jobs, deficit=0, region="", desired_hourly=0, available_hours=0, t
                 ev["급여"] = lo / max_wage
                 why.append(f"시급 {lo:,}원 (후보 중 최고 시급 대비 {lo / max_wage * 100:.0f}%)")
         else:
-            ex.append(f"급여: {j.get('급여조건') or '미표기'} → 급여 단위가 '{j.get('급여단위') or '미표기'}'라 시급 비교 불가")
+            ex.append(f"급여: {j.get('급여조건') or '미표기'} → 급여 단위가 '{j.get('급여단위') or '미표기'}'이거나 유효 시급 범위 외라 비교 불가")
 
-        # 2) 필요 근무시간 (시급 + 부족 금액이 있을 때만)
-        need = None
+        # 2) 필요 근무시간 (유효 시급 + 부족 금액이 있을 때만, 최소 시급 기준 보수적 계산)
+        required_hours = None
         if lo and deficit > 0:
-            need = (math.ceil(deficit / hi), math.ceil(deficit / lo))
-            span = f"{need[0]}시간" if need[0] == need[1] else f"{need[0]}~{need[1]}시간"
+            required_hours = math.ceil(deficit / lo)
             if available_hours > 0:
-                ev["근무시간"] = 1.0 if need[1] <= available_hours else available_hours / need[1]
-                why.append(f"부족 {deficit:,.0f}원을 채우려면 약 {span} 필요 (가능 {available_hours:g}시간)")
+                ev["근무시간"] = 1.0 if required_hours <= available_hours else available_hours / required_hours
+                why.append(
+                    f"부족 {deficit:,.0f}원을 채우려면 최소 시급({lo:,}원) 기준 약 {required_hours}시간 필요 (가능 {available_hours:g}시간)"
+                )
             else:
-                ex.append(f"근무시간: 필요 약 {span}이지만 가능한 근무 시간을 입력하지 않아 평가 제외")
+                ex.append(f"근무시간: 약 {required_hours}시간 필요하지만 가능한 근무 시간을 입력하지 않아 평가 제외")
         elif deficit <= 0:
             ex.append("근무시간: 부족 금액이 없어 계산하지 않음")
         else:
-            ex.append("근무시간: 시급이 확인되지 않아 필요 시간 계산 불가")
+            ex.append("근무시간: 시급이 확인되지 않아 필요 시간 자동 계산 불가")
 
         # 3) 지역
         job_cities = cities_in(j.get("근무지역"))
@@ -106,11 +111,7 @@ def rank_jobs(jobs, deficit=0, region="", desired_hourly=0, available_hours=0, t
             "모집마감일": j.get("모집마감일"),
             "공고원문URL": j.get("공고원문URL"),
             "시연용": j.get("시연용", False),
-            "필요근무시간": (
-                f"약 {need[0]}~{need[1]}시간"
-                if need and need[0] != need[1]
-                else (f"약 {need[0]}시간" if need else "계산 불가")
-            ),
+            "필요근무시간": f"약 {required_hours}시간" if required_hours is not None else "계산 불가",
             "획득점수": round(earned, 1),
             "평가기준_적합도": round(earned / evaluated_w * 100, 1) if evaluated_w else None,
             "평가반영률": round(evaluated_w / total_w * 100),
@@ -137,7 +138,7 @@ def match_jobs(
     """검색된 일자리가 사용자 조건에 얼마나 맞는지 점수로 평가해 추천 순위를 준다.
     deficit_amount는 부족한 금액(원), jobs_json은 search_jobs 결과 JSON(비우면 직접 검색), region은 희망 근무 지역(시·군),
     desired_hourly_wage는 희망 시급(원), available_hours는 부족 금액을 벌기 위해 쓸 수 있는 총 근무 가능 시간이다.
-    시급이 확인되는 공고만 필요 근무시간을 계산하고, 공고에 없는 정보는 추정하지 않고 '확인 필요'로 표시한다."""
+    시급(8,000~100,000원)이 확인되는 공고만 필요 근무시간을 계산하고, 공고에 없는 정보는 추정하지 않고 '확인 필요'로 표시한다."""
     try:
         if deficit_amount < 0 or desired_hourly_wage < 0 or available_hours < 0:
             return dump("error", "match", "부족 금액, 희망 시급, 가능 시간은 0 이상이어야 합니다.", {})

@@ -1,9 +1,9 @@
 from langgraph.graph import StateGraph, START, END
-from agent.state import AgentState
+from agent.state import AgentState, SEARCH_FIELDS
 from agent import nodes, react_agent
 from agent.compose import compose_answer
 
-VERSION = "v2"
+VERSION = "v3"
 GRAPH_RECURSION_LIMIT = 25
 _GRAPH = None
 
@@ -13,7 +13,11 @@ def agent_node(state):
 
 
 def compose_node(state):
-    return {"answer": compose_answer(state), "trace": list(state.get("trace") or []) + ["compose: 결과 종합"]}
+    return {
+        "answer": compose_answer(state),
+        "pending_ask": False,
+        "trace": list(state.get("trace") or []) + ["compose: 결과 종합"],
+    }
 
 
 def build_graph(force=False):
@@ -49,15 +53,34 @@ def build_graph(force=False):
 
 
 def chat(user_input, session=None):
-    """한 턴 실행. session에 사용자 정보를 이어 두어 되묻기 답변을 합친다(메모리에만 보관).
+    """한 턴 실행.
+    - finance_profile: 세션 전체에서 유지(수입·지출·잔액·고정지출·위험도·부족액)
+    - 조회 조건(region, job_keyword, work_days 등): 되묻기 진행 중일 때만 이어받고, 새 질문이면 초기화
     반환: (답변, 전체 상태, session)"""
     session = session if session is not None else {}
+    finance_profile = dict(session.get("finance_profile") or {})
+    was_asking = bool(session.get("pending_ask"))
+    prev_profile = dict(session.get("profile") or {}) if was_asking else dict(finance_profile)
+    prev_intent = session.get("intent") if was_asking else None
+
     state = {
         "user_input": user_input,
-        "profile": dict(session.get("profile") or {}),
-        "intent": session.get("intent"),
+        "finance_profile": finance_profile,
+        "profile": prev_profile,
+        "intent": prev_intent,
     }
     out = build_graph().invoke(state, config={"recursion_limit": GRAPH_RECURSION_LIMIT})
-    session["profile"] = out.get("profile") or {}
-    session["intent"] = out.get("intent") if out.get("ask") else None     # 되묻는 중일 때만 의도를 이어받음
+
+    new_fp = dict(out.get("finance_profile") or finance_profile)
+    session["finance_profile"] = new_fp
+    if out.get("ask"):
+        session["pending_ask"] = True
+        session["intent"] = out.get("intent")
+        session["profile"] = dict(out.get("profile") or {})
+    else:
+        session["pending_ask"] = False
+        session["intent"] = None
+        # 턴이 종료되면 다음 턴으로 검색 조건이 번지지 않도록 재무 프로필만 남긴다
+        clean_profile = {k: v for k, v in new_fp.items() if k not in SEARCH_FIELDS}
+        session["profile"] = clean_profile
     return out.get("answer", ""), out, session

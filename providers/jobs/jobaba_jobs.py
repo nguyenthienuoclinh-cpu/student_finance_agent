@@ -6,13 +6,20 @@ from core.api_guard import guarded_get, cached_json, get_key, gg_code
 from core.regions import cities_in
 import config
 
-VERSION = "v2.1"
+VERSION = "v3"
 URL = config.GG_JOBABA_API_URL
 BASE_TERMS = ["아르바이트", "알바", "단기"]     # 기본 검색어: 호출 3회, 이후 6시간 캐시
 CACHE_TTL = 6 * 3600
 MAX_PAGES = 3
+
+MIN_HOURLY_WAGE = 8_000
+MAX_HOURLY_WAGE = 100_000
+
 _UNITS = ("시급", "월급", "연봉", "일급", "주급")
-_PT_TITLE = re.compile(r"아르바이트|알바(?!이오)|단기(?!계약)")   # '알바이오텍', '단기계약직'은 제외
+_WAGE_RANGE_RE = re.compile(r"(\d[\d,]*)\s*원?(?:\s*[~\-]\s*(\d[\d,]*)\s*원?)?")
+_PT_TITLE = re.compile(r"아르바이트|알바(?!이오)|단기(?!\s*계약)|파트타임|시간제|일용")
+_PT_FORM_KEYWORDS = ("아르바이트", "알바", "시간제", "단시간", "파트타임", "일용", "시간(선택)제")
+_FULLTIME_FORM_KEYWORDS = ("기간의 정함이 없는 근로계약", "기간의 정함이 없는", "정규직", "상용직")
 
 
 def _fetch_term(term):
@@ -61,29 +68,120 @@ def _fetch_term(term):
 
 
 def parse_salary(s):
-    """'시급 N원'만 시급으로 인정한다. 그 외 단위는 숫자를 해석하지 않는다."""
+    """급여 문자열에서 단위와 최소·최대 금액을 정밀 추출한다.
+    - '시급'은 8,000원 ~ 100,000원 범위만 유효한 시급으로 인정한다.
+    - '시급 11000원 ~ 13000원' -> min_wage=11000, max_wage=13000.
+    - '일급'은 일급 금액만 기록하고 시급으로는 환산(추측)하지 않는다.
+    """
     s = (s or "").strip()
     if not s:
-        return {"단위": "미표기", "시급최소": None, "시급최대": None}
+        return {
+            "단위": "미표기",
+            "시급최소": None,
+            "시급최대": None,
+            "일급최소": None,
+            "일급최대": None,
+            "유효여부": False,
+        }
+
     unit = next((u for u in _UNITS if s.startswith(u)), None)
-    if unit != "시급":
-        return {"단위": unit or "단위 불명", "시급최소": None, "시급최대": None}
-    nums = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", s)]
-    nums = [n for n in nums if n > 0]
-    return {"단위": "시급", "시급최소": min(nums) if nums else None, "시급최대": max(nums) if nums else None}
+    if unit is None:
+        unit = next((u for u in _UNITS if u in s), None)
+
+    if unit not in ("시급", "일급"):
+        return {
+            "단위": unit or "단위 불명",
+            "시급최소": None,
+            "시급최대": None,
+            "일급최소": None,
+            "일급최대": None,
+            "유효여부": False,
+        }
+
+    rest = s[s.find(unit) + len(unit):]
+    m = _WAGE_RANGE_RE.search(rest)
+    if not m:
+        return {
+            "단위": unit,
+            "시급최소": None,
+            "시급최대": None,
+            "일급최소": None,
+            "일급최대": None,
+            "유효여부": False,
+        }
+
+    raw_nums = []
+    for grp in m.groups():
+        if grp:
+            val = int(grp.replace(",", ""))
+            if val > 0:
+                raw_nums.append(val)
+
+    if unit == "시급":
+        valid = [n for n in raw_nums if MIN_HOURLY_WAGE <= n <= MAX_HOURLY_WAGE]
+        if not valid:
+            return {
+                "단위": "시급",
+                "시급최소": None,
+                "시급최대": None,
+                "일급최소": None,
+                "일급최대": None,
+                "유효여부": False,
+            }
+        return {
+            "단위": "시급",
+            "시급최소": min(valid),
+            "시급최대": max(valid),
+            "일급최소": None,
+            "일급최대": None,
+            "유효여부": True,
+        }
+
+    # unit == "일급"
+    valid_daily = [n for n in raw_nums if n >= MIN_HOURLY_WAGE]
+    return {
+        "단위": "일급",
+        "시급최소": None,
+        "시급최대": None,
+        "일급최소": min(valid_daily) if valid_daily else None,
+        "일급최대": max(valid_daily) if valid_daily else None,
+        "유효여부": bool(valid_daily),
+    }
 
 
 def _is_parttime(x):
-    """정규직(기간의 정함이 없는 근로계약)·연봉제를 제외하고 실제 아르바이트·단기 공고만 선별한다."""
-    form = (x.get("PBANC_FORM_DIV") or "")
+    """정규직·상용직·연봉제 공고를 절대 제외하고 실제 아르바이트·단기·시간제 공고만 선별한다."""
+    form = (x.get("PBANC_FORM_DIV") or "").strip()
+    form_cd = (x.get("PBANC_FORM_CD_NM") or "").strip()
+    form_all = f"{form} {form_cd}".strip()
     sal = (x.get("SALARY_COND") or "").strip()
-    title = (x.get("PBANC_CONT") or "")
-    # 명백한 정규직/연봉제 공고 제외
-    if "기간의 정함이 없는" in form or sal.startswith("연봉"):
+    title = (x.get("PBANC_CONT") or "").strip()
+
+    # 연봉제는 무조건 제외
+    if sal.startswith("연봉") or "연봉" in sal:
         return False
-    if "아르바이트" in form or "시간제" in form or "일용" in form:
+
+    has_pt_form = any(k in form_all for k in _PT_FORM_KEYWORDS)
+    has_fulltime_form = any(k in form_all for k in _FULLTIME_FORM_KEYWORDS)
+
+    # 정규직/기간의 정함이 없는 근로계약/상용직이며 시간제·단시간·아르바이트 표기가 없으면 절대 제외
+    if has_fulltime_form and not has_pt_form:
+        return False
+
+    # 코드 '01'(정규직) 단독이며 시간제·아르바이트 표기가 없으면 제외
+    if form_cd == "01" and not has_pt_form:
+        return False
+
+    # 명시적으로 아르바이트/시간제/파트타임/일용 고용형태인 경우 인정
+    if has_pt_form:
         return True
-    return bool(_PT_TITLE.search(title))
+
+    # 계약직 등 기타 형태는 급여가 시급/일급이면서 제목에 아르바이트·단기·시간제 등 명확한 표기가 있을 때만 인정
+    sal_info = parse_salary(sal)
+    if sal_info["단위"] in ("시급", "일급") and sal_info["유효여부"] and _PT_TITLE.search(title):
+        return True
+
+    return False
 
 
 def _fmt(d):
@@ -145,7 +243,7 @@ class JobabaJobsProvider(SearchProvider):
                 rows.append(x)
         fetched = len(rows)
 
-        rows = [x for x in rows if _is_parttime(x)]           # 알바·단기 공고만
+        rows = [x for x in rows if _is_parttime(x)]           # 정규직/연봉제 제외, 알바·단기 공고만
         not_pt = fetched - len(rows)
         if kw:
             rows = [
@@ -159,6 +257,8 @@ class JobabaJobsProvider(SearchProvider):
             rows = kept
         if regions:
             rows = [x for x in rows if set(cities_in(x.get("WORK_REGION_CONT"))) & set(regions)]
+        else:
+            rows = [x for x in rows if cities_in(x.get("WORK_REGION_CONT")) or "경기" in str(x.get("WORK_REGION_CONT") or "")]
 
         # 시급이 확인되는 공고 우선, 그다음 마감이 가까운 순
         rows.sort(
@@ -186,8 +286,10 @@ class JobabaJobsProvider(SearchProvider):
             missing = ["근무 시간·요일·기간은 API에 없음 → 공고 원문에서 확인"]
             if sal["단위"] == "미표기":
                 missing.append("급여조건 미표기")
+            elif sal["단위"] == "시급" and not sal["유효여부"]:
+                missing.append("시급 금액이 유효 범위(8,000~100,000원)를 벗어나 자동 계산 제외")
             elif sal["단위"] != "시급":
-                missing.append(f"급여 단위가 '{sal['단위']}'라 시간당 금액 계산 불가")
+                missing.append(f"급여 단위가 '{sal['단위']}'라 시간당 금액 자동 계산 불가")
             results.append(
                 SearchResult(
                     title=x.get("PBANC_CONT") or "공고명 없음",
@@ -202,6 +304,8 @@ class JobabaJobsProvider(SearchProvider):
                         "급여단위": sal["단위"],
                         "시급최소": sal["시급최소"],
                         "시급최대": sal["시급최대"],
+                        "일급최소": sal["일급최소"],
+                        "일급최대": sal["일급최대"],
                         "근무시간": "확인 필요",
                         "근무요일": "확인 필요",
                         "근무기간": "확인 필요",

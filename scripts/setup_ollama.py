@@ -12,7 +12,7 @@ if ROOT not in sys.path:
 import config  # noqa: E402
 
 OLLAMA_URL = config.OLLAMA_BASE_URL
-MODELS_TO_PULL = list(config.MODEL_CHOICES.values())
+MODELS_TO_PULL = list(dict.fromkeys(config.MODEL_CHOICES.values()))
 
 
 def ollama_alive():
