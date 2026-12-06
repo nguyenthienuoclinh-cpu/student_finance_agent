@@ -26,6 +26,9 @@ JOB_WORDS = [
     "포장", "생산", "캐셔", "주유", "배송", "상하차", "도서관", "행사", "콜센터",
 ]
 TIME_WORDS = ["새벽", "오전", "오후", "저녁", "야간", "심야"]
+_LABOR_RULE_RE = re.compile(
+    r"근로\s*계약서?|최저\s*임금|주휴\s*수당|근로\s*수칙|근로\s*기준|주의할\s*점|부당\s*대우|임금\s*체불"
+)
 
 
 def parse_won(x):
@@ -156,10 +159,13 @@ def rule_intent(text, profile, current_rules=None):
     has_job = re.search(r"알바|아르바이트|채용|일자리|구인|공고|근무|파트타임", t)
     has_sch = re.search(r"장학", t)
     has_sup = re.search(r"지원\s*정책|지원금|지원\s*사업|복지|월세\s*지원|청년\s*월세|정책", t)
+    has_labor_rule = _LABOR_RULE_RE.search(t)
     asked_fin = is_finance_query(t, cur)
 
     if cur_fin >= 2:
         return "finance_job" if (has_job or cur.get("region") or cur.get("work_days")) else "finance"
+    if has_labor_rule:
+        return "support"
     if has_job and re.search(r"생활비|부족|돈이|잔액|월세|급전|빠듯|쪼들", t):
         return "finance_job"
     if has_sch:

@@ -118,10 +118,23 @@ def main():
         check("자동 Tool 미실행", not any("tool: search_" in t and "agent" not in t for t in st["trace"]), st["trace"])
         check("사금융 경고 없음(안전)", "불법 사금융" not in ans, ans)
 
-        print("\n━━━ 5) 장학금 단독 질문 → Agent (금융 분석 없음) ━━━")
+        print("\n━━━ 5) 장학금·근로수칙 단독 질문 → Agent (금융 분석·되묻기 없음) ━━━")
         n0 = len(agent_calls)
         ans, st, _ = graph.chat("국가장학금 신청 방법")
         check("Agent 호출, 금융 분석 없음", len(agent_calls) == n0 + 1 and "■ 금융 분석" not in ans, ans)
+
+        n0 = len(agent_calls)
+        ans_labor, st_labor, _ = graph.chat("아르바이트 시작하기 전에 대학생 근로계약서 작성이나 최저임금 관련해서 주의할 점도 알려줘.")
+        check(
+            "근로수칙 질문 → Agent(search_support) 호출, ask_node 미실행",
+            len(agent_calls) == n0 + 1 and st_labor["intent"] == "support" and not st_labor.get("ask") and "희망 근무 지역" not in ans_labor,
+            st_labor,
+        )
+        check(
+            "근로수칙 질문 → RAG(student_work_rules) · [샘플 초안] 포함, 금융·일자리 미포함",
+            "■ 지원정책 문서 (RAG)" in ans_labor and "근로" in ans_labor and "[샘플 초안]" in ans_labor and "■ 금융 분석" not in ans_labor and "■ 채용공고" not in ans_labor,
+            ans_labor,
+        )
 
         print("\n━━━ 6) 예외 입력 및 개인정보 보호 ━━━")
         ans, st, _ = graph.chat("")

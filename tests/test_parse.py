@@ -146,6 +146,19 @@ def main():
         use_llm=False,
     )
     check("재무 상태 직접 질문 → finance, show_finance=True", u12["intent"] == "finance" and u12["show_finance"], u12)
+    u_labor = understand("아르바이트 시작하기 전에 대학생 근로계약서 작성이나 최저임금 관련해서 주의할 점도 알려줘.", use_llm=False)
+    check(
+        "근로계약서·최저임금 질문 → support, 되묻기 없음",
+        u_labor["intent"] == "support" and not u_labor["missing"] and u_labor["ask"] is None,
+        u_labor,
+    )
+    for kw_q in (
+        "알바 주휴수당 조건이 뭐야?",
+        "아르바이트 임금체불이나 부당대우 신고 방법",
+        "대학생 알바 근로수칙이랑 근로기준 알려줘",
+    ):
+        u_k = understand(kw_q, use_llm=False)
+        check(f"근로규정 키워드({kw_q[:12]}…) → support", u_k["intent"] == "support" and u_k["ask"] is None, u_k)
 
     if RUN_LLM_CHECK:
         print("\n━━━ LLM 확인 (2회 호출) ━━━")
